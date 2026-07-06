@@ -48,3 +48,26 @@ export function exportDraft(videoId, projectName, keeps) {
 export function audioUrl(videoId) {
   return `/api/videos/${videoId}/audio`
 }
+
+export function startTranscription(videoId) {
+  return postJson(`/api/videos/${videoId}/transcribe`, {})
+}
+
+export async function transcriptStatus(videoId) {
+  const res = await fetch(`/api/videos/${videoId}/transcript`)
+  if (!res.ok) throw new Error('전사 상태를 확인할 수 없습니다.')
+  return res.json()
+}
+
+export function detectStumbles(videoId, provider, padding = 0.05) {
+  return postJson(`/api/videos/${videoId}/detect_stumbles`, {
+    padding,
+    provider,
+  })
+}
+
+export async function fetchProviders() {
+  const res = await fetch('/api/providers')
+  if (!res.ok) throw new Error('provider 정보를 불러올 수 없습니다.')
+  return res.json()
+}

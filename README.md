@@ -1,10 +1,13 @@
 # capcup maker
 
-영상을 업로드하면 무음 구간을 자동 감지해(규칙 기반, ffmpeg `silencedetect`) 파형 위에서
-검토·수정하고, **컷이 이미 적용된 CapCut 드래프트(프로젝트)**로 내보내는 로컬 웹앱.
+영상을 업로드하면 **무음 구간**(규칙 기반, ffmpeg `silencedetect`)과 **버벅이는 장면**
+(로컬 Whisper 전사 + Claude 판정)을 자동 감지해 파형 위에서 검토·수정하고,
+**컷이 이미 적용된 CapCut 드래프트(프로젝트)**로 내보내는 로컬 웹앱.
+두 감지 모드는 각각 토글로 켜고 끌 수 있고, 병행하면 합쳐서 내보낸다.
 
 영상을 재인코딩하지 않는다 — 드래프트가 원본 파일을 참조하고 컷은 세그먼트
-타임레인지로 표현되므로, 20분 영상도 업로드 후 수십 초 안에 처리된다.
+타임레인지로 표현되므로, 20분 영상도 업로드 후 수십 초 안에 처리된다
+(버벅임 감지는 로컬 전사 때문에 수 분 추가).
 
 ## 요구사항
 
@@ -13,13 +16,19 @@
 - Python 3.12+, Node 20+
 - CapCut에 **영상이 들어있는 기존 프로젝트가 최소 1개** 필요 (드래프트 구조
   템플릿으로 사용됨)
+- 버벅임 컷 사용 시: **Anthropic 또는 Gemini API 키** (UI에서 판정 AI 선택 가능) —
+  프로젝트 루트 또는 `server/`의 `.env`에 저장. 무음 컷만 쓰면 필요 없음.
+  ```
+  ANTHROPIC_API_KEY=sk-ant-...   # Claude 판정용 (console.anthropic.com)
+  GEMINI_API_KEY=...             # Gemini 판정용 (aistudio.google.com, 무료 티어 있음)
+  ```
 
 ## 실행
 
 ```bash
 # 최초 1회
 python3 -m venv .venv
-.venv/bin/pip install fastapi 'uvicorn[standard]' python-multipart
+.venv/bin/pip install fastapi 'uvicorn[standard]' python-multipart faster-whisper anthropic
 cd web && npm install && npm run build && cd ..
 
 # 서버 시작 (빌드된 프론트 포함, http://localhost:8000)
@@ -31,19 +40,28 @@ cd web && npm install && npm run build && cd ..
 ## 사용 흐름
 
 1. 영상 드래그앤드롭 → 파형과 함께 감지된 무음(빨간 구간)이 표시됨
-2. 구간 조정: 가장자리 드래그로 경계 이동, 빈 곳 드래그로 컷 추가,
+2. "버벅임 컷 (AI)" 토글을 켜면 로컬 Whisper 전사(진행률 표시) 후 Claude가
+   필러(음/어)·반복/재시작·NG 재녹음·말더듬 구간을 찾아 보라 구간으로 표시
+3. 구간 조정: 가장자리 드래그로 경계 이동, 빈 곳 드래그로 컷 추가(주황),
    구간 클릭 후 `Del`로 해제, 더블클릭으로 미리듣기, `Space` 재생/정지
-3. 슬라이더(임계값 dB / 최소 무음 길이 / 컷 여유) 조절 후 "다시 감지"
-4. "CapCut 드래프트 만들기" → CapCut을 (재)시작하면 프로젝트 목록에 나타남
+4. 무음 슬라이더(임계값 dB / 최소 무음 길이 / 컷 여유) 조절 후 "다시 감지"
+5. "CapCut 드래프트 만들기" → 켜져 있는 모든 컷의 합집합이 적용됨 →
+   CapCut을 (재)시작하면 프로젝트 목록에 나타남
 
 ⚠️ 드래프트는 `server/data/uploads/`의 업로드 원본을 참조한다. 해당 드래프트를
 계속 쓸 거라면 업로드 폴더를 지우지 말 것 (지우면 CapCut에서 미디어 유실).
 
 ## 동작 원리
 
-- **감지**: 업로드 시 mono mp3와 파형 피크를 추출하고, `silencedetect`의 stderr를
-  파싱해 무음 구간을 얻는다. 무음을 "유지 구간"으로 반전하고 앞뒤 padding을 준 뒤
-  병합한다 (`server/app/silence.py`).
+- **무음 감지**: 업로드 시 mono mp3와 파형 피크를 추출하고, `silencedetect`의
+  stderr를 파싱해 무음 구간을 얻는다. 무음을 "유지 구간"으로 반전하고 앞뒤
+  padding을 준 뒤 병합한다 (`server/app/silence.py`).
+- **버벅임 감지**: faster-whisper(기본 모델 `small`, env `WHISPER_MODEL`로 변경)로
+  단어별 타임스탬프 전사를 만들고(`server/app/transcribe.py`, 백그라운드 스레드 +
+  폴링), 전사를 선택한 판정 AI — Claude(`claude-opus-4-8`) 또는
+  Gemini(기본 `gemini-2.5-flash`, env `GEMINI_MODEL`로 변경) — 에 보내 잘라낼
+  구간을 구조화 출력으로 받는다(`server/app/stumble.py`). 영상/오디오는 외부로
+  나가지 않고 텍스트 전사만 전송된다.
 - **내보내기**: CapCut의 기존 드래프트 중 하나를 구조 템플릿으로 골라
   (`~/Movies/CapCut/User Data/Projects/com.lveditor.draft/`에서 자동 선택)
   `draft_info.json` / `draft_meta_info.json`을 재작성한다. 유지 구간마다
@@ -55,7 +73,6 @@ cd web && npm install && npm run build && cd ..
 ## 테스트
 
 ```bash
-.venv/bin/python -m pytest          # 서버 (silence/capcut/media/API)
+.venv/bin/python -m pytest          # 서버 (silence/capcut/media/transcribe/stumble/API)
 cd web && npx vitest run            # 프론트 구간 변환 로직
 ```
-# capcut-maker

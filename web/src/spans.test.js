@@ -47,6 +47,19 @@ describe('cutsToKeeps', () => {
   })
 })
 
+describe('cutsToKeeps with mixed cut kinds', () => {
+  test('overlapping silence and stumble cuts merge into one gap', () => {
+    const silence = [{ start: 5, end: 8 }]
+    const stumble = [{ start: 7, end: 10, type: 'repeat', text: '그 그' }]
+    const manual = [{ id: 'r1', start: 20, end: 22 }]
+    expect(cutsToKeeps([...silence, ...stumble, ...manual], 30)).toEqual([
+      { start: 0, end: 5 },
+      { start: 10, end: 20 },
+      { start: 22, end: 30 },
+    ])
+  })
+})
+
 describe('normalizeCuts', () => {
   test('sorts, clamps and merges overlapping cuts', () => {
     expect(

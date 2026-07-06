@@ -1,10 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
 import WaveSurfer from 'wavesurfer.js'
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.esm.js'
-import { normalizeCuts } from '../spans'
 
-const CUT_COLOR = 'rgba(255, 80, 80, 0.35)'
-const CUT_SELECTED_COLOR = 'rgba(255, 80, 80, 0.6)'
+export const KIND_COLORS = {
+  silence: 'rgba(255, 80, 80, 0.35)',
+  stumble: 'rgba(168, 85, 247, 0.4)',
+  manual: 'rgba(245, 158, 11, 0.4)',
+}
+
+const KIND_SELECTED_COLORS = {
+  silence: 'rgba(255, 80, 80, 0.6)',
+  stumble: 'rgba(168, 85, 247, 0.65)',
+  manual: 'rgba(245, 158, 11, 0.65)',
+}
+
+export function kindOfRegionId(id) {
+  if (id.startsWith('silence-')) return 'silence'
+  if (id.startsWith('stumble-')) return 'stumble'
+  return 'manual'
+}
 
 export function formatTime(t) {
   const m = Math.floor(t / 60)
@@ -12,54 +26,61 @@ export function formatTime(t) {
   return `${m}:${s}`
 }
 
-// cuts/cutsVersion: server-detected cuts; when cutsVersion changes the
-// regions are reset from props. In between, wavesurfer regions are the
-// source of truth and edits flow up through onCutsChange.
+// regions/regionsVersion: cut regions to display; when regionsVersion changes
+// the wavesurfer regions are rebuilt from props. In between, wavesurfer is the
+// source of truth and edits flow up through onRegionsChange as
+// [{id, start, end}] (id prefix encodes the cut kind).
 export default function WaveformEditor({
   audioUrl,
   peaks,
   duration,
-  cuts,
-  cutsVersion,
-  onCutsChange,
+  regions,
+  regionsVersion,
+  onRegionsChange,
 }) {
   const containerRef = useRef(null)
   const wsRef = useRef(null)
   const regionsRef = useRef(null)
   const selectedRef = useRef(null)
   const syncingRef = useRef(false)
+  // The wavesurfer event handlers are bound once at mount; keep the latest
+  // callback in a ref so they never call a stale closure.
+  const onRegionsChangeRef = useRef(onRegionsChange)
+  onRegionsChangeRef.current = onRegionsChange
   const [ready, setReady] = useState(false)
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(0)
   const [zoom, setZoom] = useState(0)
   const [selectedId, setSelectedId] = useState(null)
 
-  const reportCuts = () => {
+  const reportRegions = () => {
     if (syncingRef.current) return
     const rs = regionsRef.current.getRegions()
-    onCutsChange(
-      normalizeCuts(
-        rs.map((r) => ({ start: r.start, end: r.end })),
-        duration,
-      ),
+    onRegionsChangeRef.current(
+      rs.map((r) => ({ id: r.id, start: r.start, end: r.end })),
     )
   }
 
   const selectRegion = (region) => {
-    if (selectedRef.current && selectedRef.current !== region) {
+    const prev = selectedRef.current
+    if (prev && prev !== region) {
       try {
-        selectedRef.current.setOptions({ color: CUT_COLOR })
+        prev.setOptions({ color: KIND_COLORS[kindOfRegionId(prev.id)] })
       } catch {
         /* region may have been removed */
       }
     }
     selectedRef.current = region
     setSelectedId(region ? region.id : null)
-    if (region) region.setOptions({ color: CUT_SELECTED_COLOR })
+    if (region) {
+      region.setOptions({
+        color: KIND_SELECTED_COLORS[kindOfRegionId(region.id)],
+      })
+    }
   }
 
   useEffect(() => {
-    const regions = RegionsPlugin.create()
+    const regionsPlugin = RegionsPlugin.create()
     const ws = WaveSurfer.create({
       container: containerRef.current,
       height: 140,
@@ -69,27 +90,27 @@ export default function WaveformEditor({
       url: audioUrl,
       peaks: [peaks],
       duration,
-      plugins: [regions],
+      plugins: [regionsPlugin],
     })
     wsRef.current = ws
-    regionsRef.current = regions
+    regionsRef.current = regionsPlugin
 
-    regions.enableDragSelection({ color: CUT_COLOR })
+    regionsPlugin.enableDragSelection({ color: KIND_COLORS.manual })
     ws.on('ready', () => setReady(true))
     ws.on('play', () => setPlaying(true))
     ws.on('pause', () => setPlaying(false))
     ws.on('timeupdate', (t) => setTime(t))
-    regions.on('region-created', (r) => {
+    regionsPlugin.on('region-created', (r) => {
       selectRegion(r)
-      reportCuts()
+      reportRegions()
     })
-    regions.on('region-updated', reportCuts)
-    regions.on('region-removed', reportCuts)
-    regions.on('region-clicked', (r, e) => {
+    regionsPlugin.on('region-updated', reportRegions)
+    regionsPlugin.on('region-removed', reportRegions)
+    regionsPlugin.on('region-clicked', (r, e) => {
       e.stopPropagation()
       selectRegion(r)
     })
-    regions.on('region-double-clicked', (r, e) => {
+    regionsPlugin.on('region-double-clicked', (r, e) => {
       e.stopPropagation()
       r.play()
     })
@@ -99,20 +120,26 @@ export default function WaveformEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [audioUrl])
 
-  // Reset regions whenever a fresh detection arrives
+  // Rebuild regions whenever the parent pushes a new set
   useEffect(() => {
-    const regions = regionsRef.current
-    if (!regions) return
+    const plugin = regionsRef.current
+    if (!plugin) return
     syncingRef.current = true
     selectedRef.current = null
     setSelectedId(null)
-    regions.clearRegions()
-    for (const c of cuts) {
-      regions.addRegion({ start: c.start, end: c.end, color: CUT_COLOR })
+    plugin.clearRegions()
+    for (const r of regions) {
+      plugin.addRegion({
+        id: r.id,
+        start: r.start,
+        end: r.end,
+        color: KIND_COLORS[kindOfRegionId(r.id)],
+        content: r.label || undefined,
+      })
     }
     syncingRef.current = false
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cutsVersion])
+  }, [regionsVersion])
 
   useEffect(() => {
     const onKey = (e) => {
@@ -168,8 +195,10 @@ export default function WaveformEditor({
           선택 구간 살리기 (Del)
         </button>
         <span className="hint">
-          빨간 구간 = 잘려나갈 부분 · 드래그로 추가 · 가장자리 드래그로 조절 ·
-          더블클릭으로 들어보기
+          <span className="legend silence">■</span> 무음
+          <span className="legend stumble">■</span> 버벅임
+          <span className="legend manual">■</span> 수동 · 드래그로 추가 ·
+          가장자리로 조절 · 더블클릭 미리듣기
         </span>
       </div>
     </div>

@@ -1,21 +1,47 @@
 """FastAPI app: upload video, detect silences, export CapCut draft."""
 
 import json
+import os
 import shutil
+import threading
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .capcut import VideoInfo, generate_draft
 from .media import detect_silences, extract_audio, extract_peaks, probe
 from .silence import silences_to_keeps
+from .stumble import (
+    StumbleAPIError,
+    StumbleAuthError,
+    available_providers,
+    detect_stumbles,
+)
+from .transcribe import load_transcript, run_transcription, transcript_status
 
 SERVER_DIR = Path(__file__).resolve().parent.parent
+
+
+def load_dotenv(path: Path) -> None:
+    """Minimal .env loader (KEY=value lines); never overrides existing env."""
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+
+
+load_dotenv(SERVER_DIR / ".env")
+load_dotenv(SERVER_DIR.parent / ".env")
 CAPCUT_DRAFTS_ROOT = (
     Path.home() / "Movies/CapCut/User Data/Projects/com.lveditor.draft"
 )
@@ -80,6 +106,11 @@ class SpanModel(BaseModel):
 class ExportRequest(BaseModel):
     project_name: str = Field(min_length=1, max_length=80)
     keeps: list[SpanModel]
+
+
+class DetectStumblesRequest(BaseModel):
+    padding: float = Field(default=0.05, ge=0, le=1)
+    provider: Literal["claude", "gemini"] = "claude"
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -173,10 +204,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "keeps": [{"start": s, "end": e} for s, e in keeps],
         }
 
+    @app.get("/api/providers")
+    def providers():
+        return available_providers()
+
+    @app.post("/api/videos/{video_id}/transcribe")
+    def transcribe(video_id: str):
+        vdir = video_dir(video_id)
+        status = transcript_status(vdir)
+        if status["status"] not in ("running", "done"):
+            (vdir / "transcript_status.json").write_text(
+                json.dumps({"status": "running", "progress": 0.0})
+            )
+            threading.Thread(
+                target=run_transcription, args=(vdir,), daemon=True
+            ).start()
+            status = {"status": "running", "progress": 0.0}
+        return JSONResponse(status, status_code=202)
+
+    @app.get("/api/videos/{video_id}/transcript")
+    def get_transcript(video_id: str):
+        return transcript_status(video_dir(video_id))
+
+    @app.post("/api/videos/{video_id}/detect_stumbles")
+    def detect_stumbles_route(video_id: str, req: DetectStumblesRequest):
+        vdir = video_dir(video_id)
+        transcript = load_transcript(vdir)
+        if transcript is None:
+            raise HTTPException(
+                409, "전사가 아직 완료되지 않았습니다. 먼저 전사를 실행하세요."
+            )
+        meta = video_meta(video_id)
+        try:
+            stumbles = detect_stumbles(
+                transcript["words"],
+                duration=meta["duration"],
+                padding=req.padding,
+                provider=req.provider,
+            )
+        except StumbleAuthError as e:
+            raise HTTPException(401, str(e))
+        except StumbleAPIError as e:
+            raise HTTPException(502, str(e))
+        return {"stumbles": stumbles}
+
     @app.post("/api/videos/{video_id}/export")
     def export(video_id: str, req: ExportRequest):
         keeps = [
-            (k.start, k.end) for k in sorted(req.keeps, key=lambda k: k.start)
+            (k.start, k.end)
+            for k in sorted(req.keeps, key=lambda k: k.start)
+            if k.end - k.start >= MIN_KEEP_SECONDS
         ]
         if not keeps or any(e <= s for s, e in keeps):
             raise HTTPException(400, "유지할 구간이 없거나 잘못되었습니다.")

@@ -96,6 +96,26 @@ class TestExport:
 
         assert os.path.exists(video_path)
 
+    def test_export_drops_tiny_keeps(self, client, sample_video, tmp_path):
+        vid = upload(client, sample_video).json()["video_id"]
+        res = client.post(
+            f"/api/videos/{vid}/export",
+            json={
+                "project_name": "tiny-keep",
+                "keeps": [
+                    {"start": 0.0, "end": 1.0},
+                    {"start": 1.5, "end": 1.6},  # 0.1s fragment
+                    {"start": 2.0, "end": 3.0},
+                ],
+            },
+        )
+        assert res.status_code == 200
+        assert res.json()["segment_count"] == 2
+        info = json.loads(
+            (tmp_path / "drafts" / "tiny-keep" / "draft_info.json").read_text()
+        )
+        assert len(info["tracks"][0]["segments"]) == 2
+
     def test_export_rejects_empty_keeps(self, client, sample_video):
         vid = upload(client, sample_video).json()["video_id"]
         res = client.post(
