@@ -1,0 +1,22 @@
+:root {
+  --bg: #0f1115;
+  --fg: #e8eaf0;
+  --muted: #8b91a0;
+  --panel: #171a21;
+  --panel-2: #1f232d;
+  --border: #2a2f3a;
+  --accent: #2563eb;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family:
+    'Pretendard', 'Apple SD Gothic Neo', system-ui, 'Segoe UI', sans-serif;
+  line-height: 1.5;
+}

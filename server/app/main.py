@@ -1,0 +1,210 @@
+"""FastAPI app: upload video, detect silences, export CapCut draft."""
+
+import json
+import shutil
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .capcut import VideoInfo, generate_draft
+from .media import detect_silences, extract_audio, extract_peaks, probe
+from .silence import silences_to_keeps
+
+SERVER_DIR = Path(__file__).resolve().parent.parent
+CAPCUT_DRAFTS_ROOT = (
+    Path.home() / "Movies/CapCut/User Data/Projects/com.lveditor.draft"
+)
+MIN_KEEP_SECONDS = 0.2
+WEB_DIST = SERVER_DIR.parent / "web" / "dist"
+
+
+@dataclass
+class Settings:
+    uploads_dir: Path
+    drafts_root: Path
+    template_dir: Path | None  # None -> auto-discover in drafts_root
+
+
+def default_settings() -> Settings:
+    return Settings(
+        uploads_dir=SERVER_DIR / "data" / "uploads",
+        drafts_root=CAPCUT_DRAFTS_ROOT,
+        template_dir=None,
+    )
+
+
+def find_template(drafts_root: Path) -> Path:
+    """Pick the most recently modified CapCut draft usable as a structure
+    template: it must contain a video material and a video-track segment."""
+    candidates = []
+    for d in drafts_root.iterdir() if drafts_root.exists() else []:
+        info_path = d / "draft_info.json"
+        if not (info_path.exists() and (d / "draft_meta_info.json").exists()):
+            continue
+        try:
+            info = json.loads(info_path.read_text())
+        except (json.JSONDecodeError, OSError):
+            continue
+        has_video = bool(info.get("materials", {}).get("videos"))
+        has_segment = any(
+            t.get("type") == "video" and t.get("segments")
+            for t in info.get("tracks", [])
+        )
+        if has_video and has_segment:
+            candidates.append((info_path.stat().st_mtime, d))
+    if not candidates:
+        raise HTTPException(
+            500,
+            "CapCut 템플릿 드래프트를 찾을 수 없습니다. CapCut에서 영상이 "
+            "들어있는 프로젝트를 하나 만든 뒤 다시 시도하세요.",
+        )
+    return max(candidates)[1]
+
+
+class DetectRequest(BaseModel):
+    noise_db: float = Field(default=-35.0, ge=-90, le=0)
+    min_silence: float = Field(default=0.7, gt=0)
+    padding: float = Field(default=0.15, ge=0)
+
+
+class SpanModel(BaseModel):
+    start: float
+    end: float
+
+
+class ExportRequest(BaseModel):
+    project_name: str = Field(min_length=1, max_length=80)
+    keeps: list[SpanModel]
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or default_settings()
+    settings.uploads_dir.mkdir(parents=True, exist_ok=True)
+    app = FastAPI(title="capcup maker")
+
+    def video_dir(video_id: str) -> Path:
+        d = settings.uploads_dir / video_id
+        if not (d / "meta.json").exists():
+            raise HTTPException(404, "video not found")
+        return d
+
+    def video_meta(video_id: str) -> dict:
+        return json.loads((video_dir(video_id) / "meta.json").read_text())
+
+    @app.post("/api/videos")
+    def upload_video(file: UploadFile):
+        filename = Path(file.filename or "video.mp4").name
+        video_id = uuid.uuid4().hex[:12]
+        vdir = settings.uploads_dir / video_id
+        vdir.mkdir(parents=True)
+        src = vdir / filename
+        try:
+            with src.open("wb") as out:
+                shutil.copyfileobj(file.file, out)
+            meta = probe(src)
+            if not meta.has_audio:
+                raise HTTPException(400, "영상에 오디오 트랙이 없습니다.")
+            audio = vdir / "audio.mp3"
+            extract_audio(src, audio)
+            points = int(min(12000, max(2000, meta.duration * 8)))
+            peaks = extract_peaks(audio, points=points)
+        except HTTPException:
+            shutil.rmtree(vdir, ignore_errors=True)
+            raise
+        except Exception:
+            shutil.rmtree(vdir, ignore_errors=True)
+            raise HTTPException(
+                400, "영상을 처리할 수 없습니다. 파일 형식을 확인하세요."
+            )
+        (vdir / "peaks.json").write_text(
+            json.dumps({"peaks": peaks, "duration": meta.duration})
+        )
+        (vdir / "meta.json").write_text(
+            json.dumps(
+                {
+                    "video_id": video_id,
+                    "filename": filename,
+                    "duration": meta.duration,
+                    "width": meta.width,
+                    "height": meta.height,
+                    "fps": meta.fps,
+                }
+            )
+        )
+        return {
+            "video_id": video_id,
+            "filename": filename,
+            "duration": meta.duration,
+        }
+
+    @app.get("/api/videos/{video_id}/audio")
+    def get_audio(video_id: str):
+        return FileResponse(
+            video_dir(video_id) / "audio.mp3", media_type="audio/mpeg"
+        )
+
+    @app.get("/api/videos/{video_id}/peaks")
+    def get_peaks(video_id: str):
+        return json.loads((video_dir(video_id) / "peaks.json").read_text())
+
+    @app.post("/api/videos/{video_id}/detect")
+    def detect(video_id: str, req: DetectRequest):
+        meta = video_meta(video_id)
+        audio = video_dir(video_id) / "audio.mp3"
+        silences = detect_silences(
+            audio,
+            noise_db=req.noise_db,
+            min_silence=req.min_silence,
+            duration=meta["duration"],
+        )
+        keeps = silences_to_keeps(
+            silences,
+            duration=meta["duration"],
+            padding=req.padding,
+            min_keep=MIN_KEEP_SECONDS,
+        )
+        return {
+            "silences": [{"start": s, "end": e} for s, e in silences],
+            "keeps": [{"start": s, "end": e} for s, e in keeps],
+        }
+
+    @app.post("/api/videos/{video_id}/export")
+    def export(video_id: str, req: ExportRequest):
+        keeps = [
+            (k.start, k.end) for k in sorted(req.keeps, key=lambda k: k.start)
+        ]
+        if not keeps or any(e <= s for s, e in keeps):
+            raise HTTPException(400, "유지할 구간이 없거나 잘못되었습니다.")
+        meta = video_meta(video_id)
+        src = video_dir(video_id) / meta["filename"]
+        template = settings.template_dir or find_template(settings.drafts_root)
+        video = VideoInfo(
+            path=str(src.resolve()),
+            duration=meta["duration"],
+            width=meta["width"],
+            height=meta["height"],
+            fps=meta["fps"],
+        )
+        dest = generate_draft(
+            template, settings.drafts_root, req.project_name, video, keeps
+        )
+        kept = sum(e - s for s, e in keeps)
+        return {
+            "draft_path": str(dest),
+            "draft_name": dest.name,
+            "segment_count": len(keeps),
+            "removed_duration": max(0.0, meta["duration"] - kept),
+        }
+
+    if WEB_DIST.exists():
+        app.mount("/", StaticFiles(directory=WEB_DIST, html=True))
+
+    return app
+
+
+app = create_app()
