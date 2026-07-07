@@ -140,6 +140,23 @@ def spans_from_response(
     return merged
 
 
+def build_manual_prompt(words: list[dict]) -> str:
+    """Prompt the user pastes into their own chat AI (claude.ai, Gemini web).
+
+    Same judgment rules as the API path, but asks for output in the import
+    format the frontend understands (JSON cuts or SRT).
+    """
+    return (
+        f"{SYSTEM_PROMPT}\n"
+        "응답 형식: 아래 JSON 형식으로만 응답하세요 (설명 없이).\n"
+        '{"cuts": [{"start": 초, "end": 초, "text": "잘라내는 이유(짧게)"}]}\n'
+        "JSON 대신 SRT 자막 형식으로 응답해도 됩니다 "
+        "(각 자막의 시간 범위 = 잘라낼 구간).\n\n"
+        "다음은 영상의 단어별 타임스탬프 전사입니다. 잘라낼 버벅임 구간을 "
+        f"찾아주세요.\n\n{format_words(words)}"
+    )
+
+
 def _build_prompt(words: list[dict]) -> str:
     return (
         "다음은 영상의 단어별 타임스탬프 전사입니다. 잘라낼 버벅임 구간을 "

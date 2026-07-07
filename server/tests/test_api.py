@@ -116,6 +116,42 @@ class TestExport:
         )
         assert len(info["tracks"][0]["segments"]) == 2
 
+    def test_export_survives_template_deletion_via_cache(
+        self, sample_video, tmp_path
+    ):
+        import shutil
+
+        from app.main import Settings, create_app
+
+        drafts_root = tmp_path / "drafts"
+        drafts_root.mkdir()
+        # live template inside the CapCut drafts folder (auto-discovery)
+        template = make_template(tmp_path)
+        live = drafts_root / "existing-draft"
+        shutil.copytree(template, live)
+        settings = Settings(
+            uploads_dir=tmp_path / "uploads",
+            drafts_root=drafts_root,
+            template_dir=None,
+        )
+        client = TestClient(create_app(settings))
+        vid = upload(client, sample_video).json()["video_id"]
+        keeps = {"keeps": [{"start": 0.0, "end": 1.0}, {"start": 2.0, "end": 3.0}]}
+
+        res = client.post(
+            f"/api/videos/{vid}/export", json={"project_name": "a", **keeps}
+        )
+        assert res.status_code == 200
+
+        # user deletes every draft in CapCut, including our output
+        for d in drafts_root.iterdir():
+            shutil.rmtree(d)
+
+        res = client.post(
+            f"/api/videos/{vid}/export", json={"project_name": "b", **keeps}
+        )
+        assert res.status_code == 200  # served from the cached template
+
     def test_export_rejects_empty_keeps(self, client, sample_video):
         vid = upload(client, sample_video).json()["video_id"]
         res = client.post(

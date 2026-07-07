@@ -5,18 +5,21 @@ import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.esm.js'
 export const KIND_COLORS = {
   silence: 'rgba(255, 80, 80, 0.35)',
   stumble: 'rgba(168, 85, 247, 0.4)',
+  import: 'rgba(45, 212, 191, 0.35)',
   manual: 'rgba(245, 158, 11, 0.4)',
 }
 
 const KIND_SELECTED_COLORS = {
   silence: 'rgba(255, 80, 80, 0.6)',
   stumble: 'rgba(168, 85, 247, 0.65)',
+  import: 'rgba(45, 212, 191, 0.6)',
   manual: 'rgba(245, 158, 11, 0.65)',
 }
 
 export function kindOfRegionId(id) {
   if (id.startsWith('silence-')) return 'silence'
   if (id.startsWith('stumble-')) return 'stumble'
+  if (id.startsWith('import-')) return 'import'
   return 'manual'
 }
 
@@ -197,6 +200,7 @@ export default function WaveformEditor({
         <span className="hint">
           <span className="legend silence">■</span> 무음
           <span className="legend stumble">■</span> 버벅임
+          <span className="legend import">■</span> 가져옴
           <span className="legend manual">■</span> 수동 · 드래그로 추가 ·
           가장자리로 조절 · 더블클릭 미리듣기
         </span>

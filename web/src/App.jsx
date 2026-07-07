@@ -6,15 +6,18 @@ import {
   exportDraft,
   fetchPeaks,
   fetchProviders,
+  fetchStumblePrompt,
   startTranscription,
   transcriptStatus,
   uploadVideo,
 } from './api'
 import ExportBar from './components/ExportBar'
+import ManualPanel from './components/ManualPanel'
 import ModeBar, { stumbleLabel } from './components/ModeBar'
 import ParamsPanel from './components/ParamsPanel'
 import UploadView from './components/UploadView'
 import WaveformEditor from './components/WaveformEditor'
+import { parseCutFile } from './importCuts'
 import { cutsToKeeps, keepsToCuts } from './spans'
 import './App.css'
 
@@ -29,14 +32,21 @@ export default function App() {
   const [params, setParams] = useState(DEFAULT_PARAMS)
   const [silenceCuts, setSilenceCuts] = useState([]) // [{start,end}]
   const [stumbleCuts, setStumbleCuts] = useState([]) // [{start,end,type,text}]
+  const [importCuts, setImportCuts] = useState([]) // [{start,end,text}]
   const [manualCuts, setManualCuts] = useState([]) // [{id,start,end}]
   const [silenceOn, setSilenceOn] = useState(true)
   const [stumbleOn, setStumbleOn] = useState(false)
+  const [importOn, setImportOn] = useState(false)
   const [regionsVersion, setRegionsVersion] = useState(0)
   const editedRef = useRef(false)
   const stumbleFetchedRef = useRef(false)
   const [detecting, setDetecting] = useState(false)
   const [stumbleState, setStumbleState] = useState({
+    phase: 'idle',
+    progress: 0,
+    message: null,
+  })
+  const [manualState, setManualState] = useState({
     phase: 'idle',
     progress: 0,
     message: null,
@@ -75,6 +85,16 @@ export default function App() {
         }),
       )
     }
+    if (importOn) {
+      importCuts.forEach((c, i) =>
+        regions.push({
+          id: `import-${i}`,
+          start: c.start,
+          end: c.end,
+          label: c.text ? c.text.slice(0, 16) : undefined,
+        }),
+      )
+    }
     for (const c of manualCuts) {
       regions.push({ id: c.id, start: c.start, end: c.end })
     }
@@ -84,10 +104,12 @@ export default function App() {
 
   const bumpRegions = () => setRegionsVersion((v) => v + 1)
 
-  // Snapshot of stumble metadata for the ids rendered at the last bump
+  // Snapshots of cut metadata for the ids rendered at the last bump
   const renderedStumbleRef = useRef([])
+  const renderedImportRef = useRef([])
   useEffect(() => {
     renderedStumbleRef.current = stumbleCuts
+    renderedImportRef.current = importCuts
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [regionsVersion])
 
@@ -96,6 +118,7 @@ export default function App() {
     setExportResult(null)
     const silence = []
     const stumble = []
+    const imported = []
     const manual = []
     for (const r of list) {
       if (r.id.startsWith('silence-')) {
@@ -110,6 +133,11 @@ export default function App() {
           type: meta?.type,
           text: meta?.text,
         })
+      } else if (r.id.startsWith('import-')) {
+        const meta = renderedImportRef.current[
+          Number(r.id.slice('import-'.length))
+        ]
+        imported.push({ start: r.start, end: r.end, text: meta?.text ?? '' })
       } else {
         manual.push({ id: r.id, start: r.start, end: r.end })
       }
@@ -117,6 +145,7 @@ export default function App() {
     // Only overwrite the kinds that are actually visible in the editor
     if (silenceOn) setSilenceCuts(silence)
     if (stumbleOn) setStumbleCuts(stumble)
+    if (importOn) setImportCuts(imported)
     setManualCuts(manual)
   }
 
@@ -135,22 +164,25 @@ export default function App() {
     }
   }
 
+  // Run (or reuse) transcription, reporting progress; throws on failure.
+  const ensureTranscript = async (videoInfo, onProgress) => {
+    let status = await startTranscription(videoInfo.video_id)
+    while (status.status === 'running') {
+      onProgress(status.progress || 0)
+      await new Promise((r) => setTimeout(r, 1500))
+      status = await transcriptStatus(videoInfo.video_id)
+    }
+    if (status.status !== 'done') {
+      throw new Error(status.message || '전사에 실패했습니다.')
+    }
+  }
+
   const runStumblePipeline = async (videoInfo, providerOverride = provider) => {
     setStumbleState({ phase: 'transcribing', progress: 0, message: null })
     try {
-      let status = await startTranscription(videoInfo.video_id)
-      while (status.status === 'running') {
-        setStumbleState({
-          phase: 'transcribing',
-          progress: status.progress || 0,
-          message: null,
-        })
-        await new Promise((r) => setTimeout(r, 1500))
-        status = await transcriptStatus(videoInfo.video_id)
-      }
-      if (status.status !== 'done') {
-        throw new Error(status.message || '전사에 실패했습니다.')
-      }
+      await ensureTranscript(videoInfo, (p) =>
+        setStumbleState({ phase: 'transcribing', progress: p, message: null }),
+      )
       setStumbleState({ phase: 'judging', progress: 1, message: null })
       const res = await detectStumbles(videoInfo.video_id, providerOverride)
       stumbleFetchedRef.current = true
@@ -171,6 +203,46 @@ export default function App() {
     } else {
       bumpRegions()
     }
+  }
+
+  // Manual (subscription-chat) flow: copy the judgment prompt to clipboard
+  const handleCopyPrompt = async () => {
+    setManualState({ phase: 'transcribing', progress: 0, message: null })
+    try {
+      await ensureTranscript(video, (p) =>
+        setManualState({ phase: 'transcribing', progress: p, message: null }),
+      )
+      const prompt = await fetchStumblePrompt(video.video_id)
+      try {
+        await navigator.clipboard.writeText(prompt)
+      } catch {
+        // Clipboard unavailable (permissions) — download as a file instead
+        const url = URL.createObjectURL(
+          new Blob([prompt], { type: 'text/plain' }),
+        )
+        const a = document.createElement('a')
+        a.href = url
+        a.download = 'stumble_prompt.txt'
+        a.click()
+        URL.revokeObjectURL(url)
+      }
+      setManualState({ phase: 'ready', progress: 1, message: null })
+      return true
+    } catch (e) {
+      setManualState({ phase: 'error', progress: 0, message: e.message })
+      return false
+    }
+  }
+
+  const handleImportText = (raw) => {
+    const cuts = parseCutFile(raw, video.duration) // throws on bad input
+    if (cuts.length === 0) {
+      throw new Error('파일에서 유효한 컷 구간을 찾지 못했습니다.')
+    }
+    setImportCuts(cuts)
+    setImportOn(true)
+    setExportResult(null)
+    bumpRegions()
   }
 
   const handleProviderChange = (next) => {
@@ -202,8 +274,9 @@ export default function App() {
     const cuts = [...manualCuts]
     if (silenceOn) cuts.push(...silenceCuts)
     if (stumbleOn) cuts.push(...stumbleCuts)
+    if (importOn) cuts.push(...importCuts)
     return cuts
-  }, [silenceOn, stumbleOn, silenceCuts, stumbleCuts, manualCuts])
+  }, [silenceOn, stumbleOn, importOn, silenceCuts, stumbleCuts, importCuts, manualCuts])
 
   const stats = useMemo(() => {
     if (!video) return { kept: 0, removed: 0, segments: 0 }
@@ -230,10 +303,13 @@ export default function App() {
     setPeaks(null)
     setSilenceCuts([])
     setStumbleCuts([])
+    setImportCuts([])
     setManualCuts([])
     setSilenceOn(true)
     setStumbleOn(false)
+    setImportOn(false)
     setStumbleState({ phase: 'idle', progress: 0, message: null })
+    setManualState({ phase: 'idle', progress: 0, message: null })
     stumbleFetchedRef.current = false
     setExportResult(null)
     setExportError(null)
@@ -272,10 +348,22 @@ export default function App() {
             counts={{
               silence: silenceCuts.length,
               stumble: stumbleCuts.length,
+              import: importCuts.length,
             }}
             provider={provider}
             providers={providers}
             onProviderChange={handleProviderChange}
+            hasImport={importCuts.length > 0}
+            importOn={importOn}
+            onToggleImport={(on) => {
+              setImportOn(on)
+              bumpRegions()
+            }}
+          />
+          <ManualPanel
+            state={manualState}
+            onCopyPrompt={handleCopyPrompt}
+            onImport={handleImportText}
           />
           <WaveformEditor
             audioUrl={audioUrl(video.video_id)}

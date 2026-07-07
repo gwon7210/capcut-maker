@@ -69,6 +69,25 @@ class TestTranscribeRoutes:
         assert client.post("/api/videos/zzz/transcribe").status_code == 404
 
 
+class TestStumblePromptRoute:
+    def test_conflict_when_transcript_missing(self, env, sample_video):
+        client, _, _ = env
+        vid = upload(client, sample_video).json()["video_id"]
+        assert client.get(f"/api/videos/{vid}/stumble_prompt").status_code == 409
+
+    def test_prompt_contains_rules_transcript_and_format(self, env, sample_video):
+        client, settings, _ = env
+        vid = upload(client, sample_video).json()["video_id"]
+        fake_run_transcription(settings.uploads_dir / vid)
+        res = client.get(f"/api/videos/{vid}/stumble_prompt")
+        assert res.status_code == 200
+        prompt = res.json()["prompt"]
+        assert "[0.20-0.90] 안녕하세요" in prompt  # word timestamps
+        assert "filler" in prompt  # judgment rules
+        assert '"cuts"' in prompt  # output format instruction
+        assert "SRT" in prompt
+
+
 class TestProvidersRoute:
     def test_reports_key_availability(self, env):
         client, _, monkeypatch = env

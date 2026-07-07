@@ -66,6 +66,13 @@ export function detectStumbles(videoId, provider, padding = 0.05) {
   })
 }
 
+export async function fetchStumblePrompt(videoId) {
+  const res = await fetch(`/api/videos/${videoId}/stumble_prompt`)
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.detail || '프롬프트 생성 실패')
+  return data.prompt
+}
+
 export async function fetchProviders() {
   const res = await fetch('/api/providers')
   if (!res.ok) throw new Error('provider 정보를 불러올 수 없습니다.')

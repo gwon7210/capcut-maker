@@ -142,8 +142,63 @@ header p {
   color: rgba(168, 85, 247, 0.9);
 }
 
+.legend.import {
+  color: rgba(45, 212, 191, 0.9);
+}
+
 .legend.manual {
   color: rgba(245, 158, 11, 0.9);
+}
+
+.mode-name.import-name {
+  color: #2dd4bf;
+  font-weight: 600;
+}
+
+/* ---- manual (subscription chat) panel ---- */
+
+.manual-panel {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 10px 16px;
+  margin-bottom: 12px;
+}
+
+.manual-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.manual-title {
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.manual-import {
+  margin-top: 10px;
+}
+
+.manual-import textarea {
+  width: 100%;
+  background: var(--panel-2);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px;
+  font-size: 0.82rem;
+  font-family: ui-monospace, monospace;
+  resize: vertical;
+}
+
+.manual-import-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  flex-wrap: wrap;
 }
 
 /* ---- editor ---- */

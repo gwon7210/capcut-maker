@@ -6,3 +6,4 @@ web/dist/
 .DS_Store
 server/.env
 .env
+server/data/template_cache/

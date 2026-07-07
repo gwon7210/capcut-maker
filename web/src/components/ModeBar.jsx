@@ -21,6 +21,9 @@ export default function ModeBar({
   provider, // 'claude' | 'gemini'
   providers, // {claude: bool, gemini: bool} — key availability
   onProviderChange,
+  hasImport, // imported cuts exist → show the toggle
+  importOn,
+  onToggleImport,
 }) {
   let stumbleStatus = null
   if (stumbleOn) {
@@ -53,6 +56,19 @@ export default function ModeBar({
         <span className="mode-name stumble-name">버벅임 컷 (AI)</span>
         {stumbleStatus && <span className="mode-status">{stumbleStatus}</span>}
       </label>
+      {hasImport && (
+        <label className="mode-toggle">
+          <input
+            type="checkbox"
+            checked={importOn}
+            onChange={(e) => onToggleImport(e.target.checked)}
+          />
+          <span className="mode-name import-name">가져온 컷</span>
+          {importOn && (
+            <span className="mode-status">{counts.import}개 구간</span>
+          )}
+        </label>
+      )}
       <label className="provider-select">
         판정 AI
         <select

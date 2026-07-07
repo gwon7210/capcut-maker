@@ -21,6 +21,7 @@ from .stumble import (
     StumbleAPIError,
     StumbleAuthError,
     available_providers,
+    build_manual_prompt,
     detect_stumbles,
 )
 from .transcribe import load_transcript, run_transcription, transcript_status
@@ -226,6 +227,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def get_transcript(video_id: str):
         return transcript_status(video_dir(video_id))
 
+    @app.get("/api/videos/{video_id}/stumble_prompt")
+    def stumble_prompt(video_id: str):
+        transcript = load_transcript(video_dir(video_id))
+        if transcript is None:
+            raise HTTPException(
+                409, "전사가 아직 완료되지 않았습니다. 먼저 전사를 실행하세요."
+            )
+        return {"prompt": build_manual_prompt(transcript["words"])}
+
     @app.post("/api/videos/{video_id}/detect_stumbles")
     def detect_stumbles_route(video_id: str, req: DetectStumblesRequest):
         vdir = video_dir(video_id)
@@ -259,7 +269,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(400, "유지할 구간이 없거나 잘못되었습니다.")
         meta = video_meta(video_id)
         src = video_dir(video_id) / meta["filename"]
-        template = settings.template_dir or find_template(settings.drafts_root)
+        cache = settings.uploads_dir.parent / "template_cache"
+        template = settings.template_dir
+        if template is None:
+            try:
+                template = find_template(settings.drafts_root)
+            except HTTPException:
+                # Every CapCut draft was deleted — fall back to the structure
+                # cached from the last successful export.
+                if not (cache / "draft_info.json").exists():
+                    raise
+                template = cache
         video = VideoInfo(
             path=str(src.resolve()),
             duration=meta["duration"],
@@ -270,6 +290,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dest = generate_draft(
             template, settings.drafts_root, req.project_name, video, keeps
         )
+        if template != cache:
+            cache.mkdir(parents=True, exist_ok=True)
+            for name in ("draft_info.json", "draft_meta_info.json", "draft_cover.jpg"):
+                if (template / name).exists():
+                    shutil.copy(template / name, cache / name)
         kept = sum(e - s for s, e in keeps)
         return {
             "draft_path": str(dest),
