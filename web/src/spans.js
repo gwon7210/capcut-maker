@@ -37,3 +37,12 @@ export function keepsToCuts(keeps, duration) {
 export function cutsToKeeps(cuts, duration) {
   return keepsToCuts(normalizeCuts(cuts, duration), duration)
 }
+
+// If time t falls inside a cut, return the position where playback should
+// resume (past all chained/overlapping cuts); null when t is playable.
+export function skipTarget(t, cuts, duration) {
+  for (const c of normalizeCuts(cuts, duration)) {
+    if (t >= c.start && t < c.end) return c.end
+  }
+  return null
+}

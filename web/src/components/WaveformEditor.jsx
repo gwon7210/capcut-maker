@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import WaveSurfer from 'wavesurfer.js'
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.esm.js'
+import { skipTarget } from '../spans'
 
 export const KIND_COLORS = {
   silence: 'rgba(255, 80, 80, 0.35)',
@@ -40,6 +41,10 @@ export default function WaveformEditor({
   regions,
   regionsVersion,
   onRegionsChange,
+  onUndo,
+  onRedo,
+  canUndo,
+  canRedo,
 }) {
   const containerRef = useRef(null)
   const wsRef = useRef(null)
@@ -55,6 +60,11 @@ export default function WaveformEditor({
   const [time, setTime] = useState(0)
   const [zoom, setZoom] = useState(0)
   const [selectedId, setSelectedId] = useState(null)
+  const [skipCuts, setSkipCuts] = useState(true)
+  const skipRef = useRef(true)
+  skipRef.current = skipCuts
+  // Double-click previews the cut itself — suspend skipping inside it
+  const suspendRef = useRef(null)
 
   const reportRegions = () => {
     if (syncingRef.current) return
@@ -102,7 +112,20 @@ export default function WaveformEditor({
     ws.on('ready', () => setReady(true))
     ws.on('play', () => setPlaying(true))
     ws.on('pause', () => setPlaying(false))
-    ws.on('timeupdate', (t) => setTime(t))
+    ws.on('timeupdate', (t) => {
+      setTime(t)
+      if (!skipRef.current || !ws.isPlaying()) return
+      const sus = suspendRef.current
+      if (sus && t >= sus.start - 0.05 && t < sus.end + 0.05) return
+      suspendRef.current = null
+      const spans = regionsPlugin
+        .getRegions()
+        .map((r) => ({ start: r.start, end: r.end }))
+      const target = skipTarget(t, spans, duration)
+      if (target === null) return
+      if (target >= duration - 0.05) ws.pause()
+      else ws.setTime(target + 0.02)
+    })
     regionsPlugin.on('region-created', (r) => {
       selectRegion(r)
       reportRegions()
@@ -115,6 +138,7 @@ export default function WaveformEditor({
     })
     regionsPlugin.on('region-double-clicked', (r, e) => {
       e.stopPropagation()
+      suspendRef.current = { start: r.start, end: r.end }
       r.play()
     })
     ws.on('interaction', () => selectRegion(null))
@@ -180,6 +204,17 @@ export default function WaveformEditor({
         <span className="time">
           {formatTime(time)} / {formatTime(duration)}
         </span>
+        <label
+          className="skip-toggle"
+          title="재생 시 컷 구간을 건너뜁니다 (더블클릭 미리듣기는 예외)"
+        >
+          <input
+            type="checkbox"
+            checked={skipCuts}
+            onChange={(e) => setSkipCuts(e.target.checked)}
+          />
+          컷 적용 재생
+        </label>
         <label className="zoom">
           확대
           <input
@@ -196,6 +231,12 @@ export default function WaveformEditor({
         </label>
         <button onClick={removeSelected} disabled={!selectedId}>
           선택 구간 살리기 (Del)
+        </button>
+        <button onClick={onUndo} disabled={!canUndo} title="되돌리기 (⌘Z)">
+          ↩
+        </button>
+        <button onClick={onRedo} disabled={!canRedo} title="다시하기 (⌘⇧Z)">
+          ↪
         </button>
         <span className="hint">
           <span className="legend silence">■</span> 무음

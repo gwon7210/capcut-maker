@@ -1,5 +1,35 @@
 import { describe, expect, test } from 'vitest'
-import { cutsToKeeps, keepsToCuts, normalizeCuts } from './spans'
+import { cutsToKeeps, keepsToCuts, normalizeCuts, skipTarget } from './spans'
+
+describe('skipTarget', () => {
+  const cuts = [
+    { start: 5, end: 8 },
+    { start: 7.9, end: 12 }, // chains with the first
+    { start: 20, end: 30 },
+  ]
+
+  test('returns null outside any cut', () => {
+    expect(skipTarget(3, cuts, 30)).toBeNull()
+    expect(skipTarget(15, cuts, 30)).toBeNull()
+  })
+
+  test('jumps past a chained run of cuts', () => {
+    expect(skipTarget(6, cuts, 30)).toBe(12)
+    expect(skipTarget(11.5, cuts, 30)).toBe(12)
+  })
+
+  test('cut reaching the end returns duration', () => {
+    expect(skipTarget(25, cuts, 30)).toBe(30)
+  })
+
+  test('empty cut list never skips', () => {
+    expect(skipTarget(5, [], 30)).toBeNull()
+  })
+
+  test('boundary: exactly at cut end is not inside', () => {
+    expect(skipTarget(12, cuts, 30)).toBeNull()
+  })
+})
 
 describe('keepsToCuts', () => {
   test('gaps between keeps become cuts', () => {

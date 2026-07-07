@@ -17,6 +17,7 @@ import ModeBar, { stumbleLabel } from './components/ModeBar'
 import ParamsPanel from './components/ParamsPanel'
 import UploadView from './components/UploadView'
 import WaveformEditor from './components/WaveformEditor'
+import { createHistory } from './history'
 import { parseCutFile } from './importCuts'
 import { cutsToKeeps, keepsToCuts } from './spans'
 import './App.css'
@@ -38,6 +39,8 @@ export default function App() {
   const [stumbleOn, setStumbleOn] = useState(false)
   const [importOn, setImportOn] = useState(false)
   const [regionsVersion, setRegionsVersion] = useState(0)
+  const historyRef = useRef(createHistory())
+  const [historyFlags, setHistoryFlags] = useState({ undo: false, redo: false })
   const editedRef = useRef(false)
   const stumbleFetchedRef = useRef(false)
   const [detecting, setDetecting] = useState(false)
@@ -104,6 +107,68 @@ export default function App() {
 
   const bumpRegions = () => setRegionsVersion((v) => v + 1)
 
+  // --- undo/redo: snapshot the four cut arrays around every mutation ---
+  const snapshotNow = () => ({
+    silenceCuts,
+    stumbleCuts,
+    importCuts,
+    manualCuts,
+  })
+
+  const syncHistoryFlags = () =>
+    setHistoryFlags({
+      undo: historyRef.current.canUndo(),
+      redo: historyRef.current.canRedo(),
+    })
+
+  // Region edits coalesce pushes fired by one gesture (drag-create emits
+  // created+updated back to back); programmatic changes always push.
+  const lastPushAtRef = useRef(0)
+  const pushHistory = (coalesce = false) => {
+    const now = Date.now()
+    if (coalesce && now - lastPushAtRef.current < 600) return
+    lastPushAtRef.current = coalesce ? now : 0
+    historyRef.current.push(snapshotNow())
+    syncHistoryFlags()
+  }
+
+  const applySnapshot = (s) => {
+    setSilenceCuts(s.silenceCuts)
+    setStumbleCuts(s.stumbleCuts)
+    setImportCuts(s.importCuts)
+    setManualCuts(s.manualCuts)
+    setExportResult(null)
+    bumpRegions()
+  }
+
+  const doUndo = () => {
+    const prev = historyRef.current.undo(snapshotNow())
+    if (prev) applySnapshot(prev)
+    syncHistoryFlags()
+  }
+
+  const doRedo = () => {
+    const next = historyRef.current.redo(snapshotNow())
+    if (next) applySnapshot(next)
+    syncHistoryFlags()
+  }
+
+  const undoRef = useRef({})
+  undoRef.current = { doUndo, doRedo }
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'z') return
+      const tag = e.target.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return
+      e.preventDefault()
+      if (e.shiftKey) undoRef.current.doRedo()
+      else undoRef.current.doUndo()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
   // Snapshots of cut metadata for the ids rendered at the last bump
   const renderedStumbleRef = useRef([])
   const renderedImportRef = useRef([])
@@ -114,6 +179,7 @@ export default function App() {
   }, [regionsVersion])
 
   const handleRegionsChange = (list) => {
+    pushHistory(true)
     editedRef.current = true
     setExportResult(null)
     const silence = []
@@ -153,6 +219,7 @@ export default function App() {
     setDetecting(true)
     try {
       const res = await detect(videoInfo.video_id, p)
+      pushHistory()
       setSilenceCuts(keepsToCuts(res.keeps, videoInfo.duration))
       editedRef.current = false
       setExportResult(null)
@@ -185,6 +252,7 @@ export default function App() {
       )
       setStumbleState({ phase: 'judging', progress: 1, message: null })
       const res = await detectStumbles(videoInfo.video_id, providerOverride)
+      pushHistory()
       stumbleFetchedRef.current = true
       setStumbleCuts(res.stumbles)
       setStumbleState({ phase: 'done', progress: 1, message: null })
@@ -239,6 +307,7 @@ export default function App() {
     if (cuts.length === 0) {
       throw new Error('파일에서 유효한 컷 구간을 찾지 못했습니다.')
     }
+    pushHistory()
     setImportCuts(cuts)
     setImportOn(true)
     setExportResult(null)
@@ -263,6 +332,9 @@ export default function App() {
       setVideo(info)
       setPeaks(peaksData.peaks)
       await runDetect(info, params)
+      // The initial auto-detection is the baseline, not an undoable edit
+      historyRef.current.clear()
+      syncHistoryFlags()
     } catch (e) {
       setUploadError(e.message)
     } finally {
@@ -311,6 +383,8 @@ export default function App() {
     setStumbleState({ phase: 'idle', progress: 0, message: null })
     setManualState({ phase: 'idle', progress: 0, message: null })
     stumbleFetchedRef.current = false
+    historyRef.current.clear()
+    syncHistoryFlags()
     setExportResult(null)
     setExportError(null)
   }
@@ -372,6 +446,10 @@ export default function App() {
             regions={editorRegions}
             regionsVersion={regionsVersion}
             onRegionsChange={handleRegionsChange}
+            onUndo={doUndo}
+            onRedo={doRedo}
+            canUndo={historyFlags.undo}
+            canRedo={historyFlags.redo}
           />
           {silenceOn && (
             <ParamsPanel

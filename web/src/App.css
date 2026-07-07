@@ -240,6 +240,19 @@ header p {
   min-width: 110px;
 }
 
+.transport .skip-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg);
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.transport .skip-toggle input {
+  accent-color: var(--accent);
+}
+
 .transport .zoom {
   display: flex;
   align-items: center;
