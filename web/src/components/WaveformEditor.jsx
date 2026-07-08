@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import WaveSurfer from 'wavesurfer.js'
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.esm.js'
-import { skipTarget } from '../spans'
+import { formatTick, rulerTicks } from '../ruler'
+import { normalizeCuts, skipTarget } from '../spans'
 
 export const KIND_COLORS = {
   silence: 'rgba(255, 80, 80, 0.35)',
@@ -116,8 +117,13 @@ export default function WaveformEditor({
       setTime(t)
       if (!skipRef.current || !ws.isPlaying()) return
       const sus = suspendRef.current
-      if (sus && t >= sus.start - 0.05 && t < sus.end + 0.05) return
-      suspendRef.current = null
+      if (sus) {
+        // Inside the suspended span: never skip
+        if (t >= sus.start - 0.05 && t < sus.end + 0.05) return
+        // Only lift the suspension once playback has moved past its end —
+        // a stale pre-seek timeupdate (t≈0) must not clear it
+        if (t >= sus.end + 0.05) suspendRef.current = null
+      }
       const spans = regionsPlugin
         .getRegions()
         .map((r) => ({ start: r.start, end: r.end }))
@@ -194,9 +200,139 @@ export default function WaveformEditor({
     }
   }
 
+  // Ruler view state, kept in sync with the waveform's zoom and scroll so
+  // the ruler stretches/shrinks and pans together with it.
+  const [view, setView] = useState({ innerW: 0, scrollLeft: 0, outerW: 0 })
+  const viewRef = useRef(view)
+  viewRef.current = view
+
+  useEffect(() => {
+    const ws = wsRef.current
+    if (!ws) return
+    const updateView = () => {
+      const wrapper = ws.getWrapper()
+      if (!wrapper) return
+      setView({
+        innerW: wrapper.scrollWidth,
+        scrollLeft: ws.getScroll(),
+        outerW: wrapper.clientWidth,
+      })
+    }
+    ws.on('ready', updateView)
+    ws.on('zoom', updateView)
+    ws.on('scroll', updateView)
+    ws.on('redraw', updateView)
+    window.addEventListener('resize', updateView)
+    return () => window.removeEventListener('resize', updateView)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [audioUrl])
+
+  // Seek from the ruler: works inside cut regions too — suspend skipping
+  // for the containing (merged) cut span so playback isn't yanked out.
+  const timebarRef = useRef(null)
+  const scrubbingRef = useRef(false)
+
+  const seekTo = (t, { play } = {}) => {
+    const ws = wsRef.current
+    if (!ws) return
+    const spans = regionsRef.current
+      .getRegions()
+      .map((r) => ({ start: r.start, end: r.end }))
+    const hit = normalizeCuts(spans, duration).find(
+      (c) => t >= c.start && t < c.end,
+    )
+    suspendRef.current = hit ? { start: hit.start, end: hit.end } : null
+    ws.setTime(t)
+    if (play && !ws.isPlaying()) ws.play()
+  }
+
+  const timeAtPointer = (e) => {
+    const rect = timebarRef.current.getBoundingClientRect()
+    const { innerW, scrollLeft } = viewRef.current
+    const total = innerW || rect.width
+    const x = Math.min(Math.max(e.clientX - rect.left, 0), rect.width)
+    return Math.min(duration, ((x + scrollLeft) / total) * duration)
+  }
+
+  const onTimebarPointerDown = (e) => {
+    e.preventDefault()
+    scrubbingRef.current = true
+    timebarRef.current.setPointerCapture(e.pointerId)
+    seekTo(timeAtPointer(e))
+  }
+
+  const onTimebarPointerMove = (e) => {
+    if (scrubbingRef.current) seekTo(timeAtPointer(e))
+  }
+
+  const onTimebarPointerUp = (e) => {
+    if (!scrubbingRef.current) return
+    scrubbingRef.current = false
+    seekTo(timeAtPointer(e), { play: true })
+  }
+
+  // Ruler geometry: the inner strip is as wide as the (zoomed) waveform and
+  // pans with it; only ticks near the visible window are rendered.
+  const innerW = view.innerW || 1
+  const xOf = (t) => (t / duration) * innerW
+  const visStart = (view.scrollLeft / innerW) * duration
+  const visEnd = ((view.scrollLeft + (view.outerW || innerW)) / innerW) * duration
+  const pad = (visEnd - visStart) * 0.2
+  const ticks = rulerTicks(duration, innerW).filter(
+    (tk) => tk.t >= visStart - pad && tk.t <= visEnd + pad,
+  )
+  const headX = xOf(time) - view.scrollLeft
+  const headVisible = headX >= 0 && headX <= (view.outerW || innerW)
+
   return (
     <div className="waveform-editor">
-      <div className="waveform-container" ref={containerRef} />
+      <div className="timeline-wrap">
+        <div
+          className="ruler"
+          ref={timebarRef}
+          title="클릭한 지점부터 재생 (컷 구간 안이라도 재생됩니다)"
+          onPointerDown={onTimebarPointerDown}
+          onPointerMove={onTimebarPointerMove}
+          onPointerUp={onTimebarPointerUp}
+        >
+          <div
+            className="ruler-inner"
+            style={{
+              width: `${innerW}px`,
+              transform: `translateX(${-view.scrollLeft}px)`,
+            }}
+          >
+            {regions.map((r) => (
+              <div
+                key={r.id}
+                className="ruler-cut"
+                style={{
+                  left: `${xOf(r.start)}px`,
+                  width: `${xOf(r.end) - xOf(r.start)}px`,
+                  background: KIND_COLORS[kindOfRegionId(r.id)],
+                }}
+              />
+            ))}
+            {ticks.map((tk) => (
+              <div
+                key={tk.t}
+                className={tk.major ? 'ruler-tick major' : 'ruler-tick'}
+                style={{ left: `${xOf(tk.t)}px` }}
+              >
+                {tk.major && (
+                  <span className="ruler-label">{formatTick(tk.t)}</span>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+        {headVisible && (
+          <div className="playhead" style={{ left: `${headX}px` }}>
+            <div className="playhead-grip" />
+          </div>
+        )}
+        <div className="waveform-container" ref={containerRef} />
+      </div>
       <div className="transport">
         <button onClick={() => wsRef.current?.playPause()} disabled={!ready}>
           {playing ? '⏸ 일시정지' : '▶ 재생'}

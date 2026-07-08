@@ -209,6 +209,84 @@ header p {
   font-size: 0.9rem;
 }
 
+/* ---- time ruler (editor-style, synced with waveform zoom/scroll) ---- */
+
+.timeline-wrap {
+  position: relative;
+}
+
+.ruler {
+  position: relative;
+  height: 26px;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.ruler-inner {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+}
+
+.ruler-cut {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  opacity: 0.5;
+}
+
+.ruler-tick {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 7px;
+  background: #5b6172;
+}
+
+.ruler-tick.major {
+  height: 12px;
+  background: #8b91a0;
+}
+
+.ruler-label {
+  position: absolute;
+  bottom: 10px;
+  left: 4px;
+  font-size: 0.66rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* playhead needle spanning ruler + waveform */
+.playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: #f8fafc;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.playhead-grip {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 11px;
+  height: 14px;
+  background: #f8fafc;
+  border-radius: 4px 4px 6px 6px;
+}
+
 .waveform-container ::part(region-content) {
   font-size: 0.62rem;
   color: #e9d5ff;
