@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import WaveSurfer from 'wavesurfer.js'
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.esm.js'
+import { captionAt } from '../captions'
 import { formatTick, rulerTicks } from '../ruler'
 import { normalizeCuts, skipTarget } from '../spans'
+
+const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
+const MAX_ZOOM = 300 // px per second
 
 export const KIND_COLORS = {
   silence: 'rgba(255, 80, 80, 0.35)',
@@ -46,6 +50,10 @@ export default function WaveformEditor({
   onRedo,
   canUndo,
   canRedo,
+  captions, // caption lines to display, or null when off/unavailable
+  captionsOn,
+  onToggleCaptions,
+  captionStatus,
 }) {
   const containerRef = useRef(null)
   const wsRef = useRef(null)
@@ -64,6 +72,9 @@ export default function WaveformEditor({
   const [skipCuts, setSkipCuts] = useState(true)
   const skipRef = useRef(true)
   skipRef.current = skipCuts
+  const [rate, setRate] = useState(1)
+  const zoomRef = useRef(0)
+  const timelineWrapRef = useRef(null)
   // Double-click previews the cut itself — suspend skipping inside it
   const suspendRef = useRef(null)
 
@@ -212,10 +223,11 @@ export default function WaveformEditor({
     const updateView = () => {
       const wrapper = ws.getWrapper()
       if (!wrapper) return
+      // wrapper is the (zoomed) content; its parent is the scroll viewport
       setView({
         innerW: wrapper.scrollWidth,
         scrollLeft: ws.getScroll(),
-        outerW: wrapper.clientWidth,
+        outerW: wrapper.parentElement?.clientWidth ?? wrapper.clientWidth,
       })
     }
     ws.on('ready', updateView)
@@ -224,6 +236,76 @@ export default function WaveformEditor({
     ws.on('redraw', updateView)
     window.addEventListener('resize', updateView)
     return () => window.removeEventListener('resize', updateView)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [audioUrl])
+
+  // Trackpad pinch zoom over the timeline: browsers deliver pinch as
+  // ctrl+wheel (Chrome/Firefox) or gesture events (Safari). Zoom anchors
+  // the time under the cursor so it stays put on screen.
+  const applyZoom = (next, clientX) => {
+    const ws = wsRef.current
+    const el = timelineWrapRef.current
+    if (!ws || !el) return
+    const wrapper = ws.getWrapper()
+    const viewportW = wrapper.parentElement?.clientWidth ?? wrapper.clientWidth
+    const fitPx = viewportW / duration
+    const clamped = Math.min(Math.max(next, 0), MAX_ZOOM)
+    const rect = el.getBoundingClientRect()
+    const cursorX = Math.min(Math.max(clientX - rect.left, 0), rect.width)
+    const oldPx = wrapper.scrollWidth / duration
+    const tCursor = (ws.getScroll() + cursorX) / oldPx
+    ws.zoom(clamped)
+    const newPx = Math.max(clamped, fitPx)
+    ws.setScroll(tCursor * newPx - cursorX)
+    zoomRef.current = clamped
+    setZoom(clamped)
+  }
+
+  useEffect(() => {
+    const el = timelineWrapRef.current
+    const ws = wsRef.current
+    if (!el || !ws) return
+    let raf = 0
+    let pending = null
+    const currentPx = () => {
+      const base = zoomRef.current
+      if (base > 0) return base
+      const wrapper = ws.getWrapper()
+      return wrapper ? wrapper.clientWidth / duration : 60
+    }
+    const schedule = (next, x) => {
+      pending = { next, x }
+      if (!raf) {
+        raf = requestAnimationFrame(() => {
+          applyZoom(pending.next, pending.x)
+          raf = 0
+        })
+      }
+    }
+    const onWheel = (e) => {
+      if (!e.ctrlKey) return // plain scroll passes through
+      e.preventDefault()
+      schedule(currentPx() * Math.exp(-e.deltaY * 0.01), e.clientX)
+    }
+    // Safari sends proprietary gesture events instead of ctrl+wheel
+    let gestureBase = 0
+    const onGestureStart = (e) => {
+      e.preventDefault()
+      gestureBase = currentPx()
+    }
+    const onGestureChange = (e) => {
+      e.preventDefault()
+      schedule(gestureBase * e.scale, e.clientX)
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    el.addEventListener('gesturestart', onGestureStart)
+    el.addEventListener('gesturechange', onGestureChange)
+    return () => {
+      el.removeEventListener('wheel', onWheel)
+      el.removeEventListener('gesturestart', onGestureStart)
+      el.removeEventListener('gesturechange', onGestureChange)
+      if (raf) cancelAnimationFrame(raf)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [audioUrl])
 
@@ -286,7 +368,7 @@ export default function WaveformEditor({
 
   return (
     <div className="waveform-editor">
-      <div className="timeline-wrap">
+      <div className="timeline-wrap" ref={timelineWrapRef}>
         <div
           className="ruler"
           ref={timebarRef}
@@ -332,6 +414,11 @@ export default function WaveformEditor({
           </div>
         )}
         <div className="waveform-container" ref={containerRef} />
+        {captions && captionAt(captions, time) && (
+          <div className="caption-overlay">
+            {captionAt(captions, time).text}
+          </div>
+        )}
       </div>
       <div className="transport">
         <button onClick={() => wsRef.current?.playPause()} disabled={!ready}>
@@ -340,6 +427,34 @@ export default function WaveformEditor({
         <span className="time">
           {formatTime(time)} / {formatTime(duration)}
         </span>
+        <select
+          className="rate-select"
+          value={rate}
+          title="재생 배속"
+          onChange={(e) => {
+            const r = Number(e.target.value)
+            setRate(r)
+            wsRef.current?.setPlaybackRate(r, true)
+          }}
+        >
+          {RATES.map((r) => (
+            <option key={r} value={r}>
+              {r}×
+            </option>
+          ))}
+        </select>
+        <label
+          className="skip-toggle"
+          title="전사 기반 자막을 파형 위에 표시합니다 (최초 1회 전사 필요)"
+        >
+          <input
+            type="checkbox"
+            checked={captionsOn}
+            onChange={(e) => onToggleCaptions(e.target.checked)}
+          />
+          자막
+        </label>
+        {captionStatus && <span className="mode-status">{captionStatus}</span>}
         <label
           className="skip-toggle"
           title="재생 시 컷 구간을 건너뜁니다 (더블클릭 미리듣기는 예외)"
@@ -356,11 +471,12 @@ export default function WaveformEditor({
           <input
             type="range"
             min="0"
-            max="120"
+            max={MAX_ZOOM}
             value={zoom}
             onChange={(e) => {
               const z = Number(e.target.value)
               setZoom(z)
+              zoomRef.current = z
               wsRef.current?.zoom(z)
             }}
           />

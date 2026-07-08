@@ -7,10 +7,12 @@ import {
   fetchPeaks,
   fetchProviders,
   fetchStumblePrompt,
+  fetchWords,
   startTranscription,
   transcriptStatus,
   uploadVideo,
 } from './api'
+import { buildCaptions } from './captions'
 import ExportBar from './components/ExportBar'
 import ManualPanel from './components/ManualPanel'
 import ModeBar, { stumbleLabel } from './components/ModeBar'
@@ -54,6 +56,9 @@ export default function App() {
     progress: 0,
     message: null,
   })
+  const [captions, setCaptions] = useState(null) // null = not loaded yet
+  const [captionsOn, setCaptionsOn] = useState(false)
+  const [captionStatus, setCaptionStatus] = useState(null) // progress/error text
   const [providers, setProviders] = useState({ claude: true, gemini: true })
   const [provider, setProvider] = useState('claude')
 
@@ -273,6 +278,23 @@ export default function App() {
     }
   }
 
+  const handleToggleCaptions = async (on) => {
+    setCaptionsOn(on)
+    if (!on || captions) return
+    // First time: transcription may still be needed
+    setCaptionStatus('전사 중…')
+    try {
+      await ensureTranscript(video, (p) =>
+        setCaptionStatus(`전사 중 ${Math.round(p * 100)}%`),
+      )
+      setCaptions(buildCaptions(await fetchWords(video.video_id)))
+      setCaptionStatus(null)
+    } catch (e) {
+      setCaptionStatus(e.message)
+      setCaptionsOn(false)
+    }
+  }
+
   // Manual (subscription-chat) flow: copy the judgment prompt to clipboard
   const handleCopyPrompt = async () => {
     setManualState({ phase: 'transcribing', progress: 0, message: null })
@@ -382,6 +404,9 @@ export default function App() {
     setImportOn(false)
     setStumbleState({ phase: 'idle', progress: 0, message: null })
     setManualState({ phase: 'idle', progress: 0, message: null })
+    setCaptions(null)
+    setCaptionsOn(false)
+    setCaptionStatus(null)
     stumbleFetchedRef.current = false
     historyRef.current.clear()
     syncHistoryFlags()
@@ -450,6 +475,10 @@ export default function App() {
             onRedo={doRedo}
             canUndo={historyFlags.undo}
             canRedo={historyFlags.redo}
+            captions={captionsOn && captions ? captions : null}
+            captionsOn={captionsOn}
+            onToggleCaptions={handleToggleCaptions}
+            captionStatus={captionStatus}
           />
           {silenceOn && (
             <ParamsPanel

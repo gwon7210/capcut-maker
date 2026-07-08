@@ -227,6 +227,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def get_transcript(video_id: str):
         return transcript_status(video_dir(video_id))
 
+    @app.get("/api/videos/{video_id}/words")
+    def get_words(video_id: str):
+        transcript = load_transcript(video_dir(video_id))
+        if transcript is None:
+            raise HTTPException(
+                409, "전사가 아직 완료되지 않았습니다. 먼저 전사를 실행하세요."
+            )
+        return {"words": transcript["words"]}
+
     @app.get("/api/videos/{video_id}/stumble_prompt")
     def stumble_prompt(video_id: str):
         transcript = load_transcript(video_dir(video_id))

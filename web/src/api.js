@@ -66,6 +66,13 @@ export function detectStumbles(videoId, provider, padding = 0.05) {
   })
 }
 
+export async function fetchWords(videoId) {
+  const res = await fetch(`/api/videos/${videoId}/words`)
+  const data = await res.json()
+  if (!res.ok) throw new Error(data.detail || '전사 단어를 불러올 수 없습니다.')
+  return data.words
+}
+
 export async function fetchStumblePrompt(videoId) {
   const res = await fetch(`/api/videos/${videoId}/stumble_prompt`)
   const data = await res.json()

@@ -88,6 +88,23 @@ class TestStumblePromptRoute:
         assert "SRT" in prompt
 
 
+class TestWordsRoute:
+    def test_conflict_when_transcript_missing(self, env, sample_video):
+        client, _, _ = env
+        vid = upload(client, sample_video).json()["video_id"]
+        assert client.get(f"/api/videos/{vid}/words").status_code == 409
+
+    def test_returns_words(self, env, sample_video):
+        client, settings, _ = env
+        vid = upload(client, sample_video).json()["video_id"]
+        fake_run_transcription(settings.uploads_dir / vid)
+        res = client.get(f"/api/videos/{vid}/words")
+        assert res.status_code == 200
+        words = res.json()["words"]
+        assert words[0]["word"] == "안녕하세요"
+        assert words[0]["start"] == 0.2
+
+
 class TestProvidersRoute:
     def test_reports_key_availability(self, env):
         client, _, monkeypatch = env
