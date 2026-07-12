@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import WaveSurfer from 'wavesurfer.js'
 import RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.esm.js'
 import { captionAt } from '../captions'
@@ -41,6 +41,7 @@ export function formatTime(t) {
 // [{id, start, end}] (id prefix encodes the cut kind).
 export default function WaveformEditor({
   audioUrl,
+  videoUrl,
   peaks,
   duration,
   regions,
@@ -75,6 +76,44 @@ export default function WaveformEditor({
   const [rate, setRate] = useState(1)
   const zoomRef = useRef(0)
   const timelineWrapRef = useRef(null)
+  const [showVideo, setShowVideo] = useState(true)
+  // The muted video preview follows the audio (master clock)
+  const videoElRef = useRef(null)
+  const rateRef = useRef(1)
+  rateRef.current = rate
+
+  // Stable ref callback — an inline one would re-run on every render and
+  // reset currentTime each time (a seek storm that stutters the video).
+  const videoMountRef = useCallback((el) => {
+    videoElRef.current = el
+    if (el) {
+      el.playbackRate = rateRef.current
+      el.currentTime = wsRef.current?.getCurrentTime() ?? 0
+      if (wsRef.current?.isPlaying()) el.play().catch(() => {})
+    }
+  }, [])
+
+  // Keep the video locked to the audio clock. Hard seeks stall the decoder
+  // (visible stutter), so they're reserved for real jumps (user seek, cut
+  // skip); small clock drift is corrected by nudging the playback rate.
+  const syncVideo = (t) => {
+    const v = videoElRef.current
+    if (!v) return
+    const base = rateRef.current
+    const drift = v.currentTime - t
+    if (Math.abs(drift) > 0.8 || (v.paused && Math.abs(drift) > 0.15)) {
+      v.currentTime = t
+      v.playbackRate = base
+      return
+    }
+    if (v.paused) return
+    if (Math.abs(drift) < 0.03) {
+      if (v.playbackRate !== base) v.playbackRate = base
+    } else {
+      const nudge = Math.min(0.08, Math.max(-0.08, drift * 0.8))
+      v.playbackRate = base * (1 - nudge)
+    }
+  }
   // Double-click previews the cut itself — suspend skipping inside it
   const suspendRef = useRef(null)
 
@@ -122,10 +161,17 @@ export default function WaveformEditor({
 
     regionsPlugin.enableDragSelection({ color: KIND_COLORS.manual })
     ws.on('ready', () => setReady(true))
-    ws.on('play', () => setPlaying(true))
-    ws.on('pause', () => setPlaying(false))
+    ws.on('play', () => {
+      setPlaying(true)
+      videoElRef.current?.play().catch(() => {})
+    })
+    ws.on('pause', () => {
+      setPlaying(false)
+      videoElRef.current?.pause()
+    })
     ws.on('timeupdate', (t) => {
       setTime(t)
+      syncVideo(t)
       if (!skipRef.current || !ws.isPlaying()) return
       const sus = suspendRef.current
       if (sus) {
@@ -357,17 +403,35 @@ export default function WaveformEditor({
   // pans with it; only ticks near the visible window are rendered.
   const innerW = view.innerW || 1
   const xOf = (t) => (t / duration) * innerW
-  const visStart = (view.scrollLeft / innerW) * duration
-  const visEnd = ((view.scrollLeft + (view.outerW || innerW)) / innerW) * duration
-  const pad = (visEnd - visStart) * 0.2
-  const ticks = rulerTicks(duration, innerW).filter(
-    (tk) => tk.t >= visStart - pad && tk.t <= visEnd + pad,
-  )
+  const ticks = useMemo(() => {
+    const visStart = (view.scrollLeft / innerW) * duration
+    const visEnd =
+      ((view.scrollLeft + (view.outerW || innerW)) / innerW) * duration
+    const pad = (visEnd - visStart) * 0.2
+    return rulerTicks(duration, innerW).filter(
+      (tk) => tk.t >= visStart - pad && tk.t <= visEnd + pad,
+    )
+  }, [duration, innerW, view.scrollLeft, view.outerW])
   const headX = xOf(time) - view.scrollLeft
   const headVisible = headX >= 0 && headX <= (view.outerW || innerW)
+  const captionLine = captions ? captionAt(captions, time) : null
 
   return (
     <div className="waveform-editor">
+      {showVideo && (
+        <div className="video-panel">
+          <video
+            ref={videoMountRef}
+            src={videoUrl}
+            muted
+            playsInline
+            preload="auto"
+          />
+          {captionLine && (
+            <div className="caption-overlay">{captionLine.text}</div>
+          )}
+        </div>
+      )}
       <div className="timeline-wrap" ref={timelineWrapRef}>
         <div
           className="ruler"
@@ -414,10 +478,8 @@ export default function WaveformEditor({
           </div>
         )}
         <div className="waveform-container" ref={containerRef} />
-        {captions && captionAt(captions, time) && (
-          <div className="caption-overlay">
-            {captionAt(captions, time).text}
-          </div>
+        {!showVideo && captionLine && (
+          <div className="caption-overlay">{captionLine.text}</div>
         )}
       </div>
       <div className="transport">
@@ -435,6 +497,7 @@ export default function WaveformEditor({
             const r = Number(e.target.value)
             setRate(r)
             wsRef.current?.setPlaybackRate(r, true)
+            if (videoElRef.current) videoElRef.current.playbackRate = r
           }}
         >
           {RATES.map((r) => (
@@ -443,9 +506,17 @@ export default function WaveformEditor({
             </option>
           ))}
         </select>
+        <label className="skip-toggle" title="편집 중 영상 미리보기 표시">
+          <input
+            type="checkbox"
+            checked={showVideo}
+            onChange={(e) => setShowVideo(e.target.checked)}
+          />
+          영상
+        </label>
         <label
           className="skip-toggle"
-          title="전사 기반 자막을 파형 위에 표시합니다 (최초 1회 전사 필요)"
+          title="전사 기반 자막을 표시합니다 (최초 1회 전사 필요)"
         >
           <input
             type="checkbox"

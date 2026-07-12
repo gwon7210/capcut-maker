@@ -48,6 +48,18 @@ class TestUpload:
     def test_unknown_video_404(self, client):
         assert client.get("/api/videos/zzz/audio").status_code == 404
 
+    def test_video_file_served_with_range_support(self, client, sample_video):
+        vid = upload(client, sample_video).json()["video_id"]
+        res = client.get(f"/api/videos/{vid}/video")
+        assert res.status_code == 200
+        assert res.headers["content-type"] == "video/mp4"
+
+        partial = client.get(
+            f"/api/videos/{vid}/video", headers={"Range": "bytes=0-99"}
+        )
+        assert partial.status_code == 206
+        assert len(partial.content) == 100
+
 
 class TestDetect:
     def test_detects_middle_silence_and_returns_keeps(

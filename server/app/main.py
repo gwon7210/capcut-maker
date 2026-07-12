@@ -1,6 +1,7 @@
 """FastAPI app: upload video, detect silences, export CapCut draft."""
 
 import json
+import mimetypes
 import os
 import shutil
 import threading
@@ -179,6 +180,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return FileResponse(
             video_dir(video_id) / "audio.mp3", media_type="audio/mpeg"
         )
+
+    @app.get("/api/videos/{video_id}/video")
+    def get_video(video_id: str):
+        meta = video_meta(video_id)
+        src = video_dir(video_id) / meta["filename"]
+        media_type = (
+            mimetypes.guess_type(meta["filename"])[0] or "video/mp4"
+        )
+        return FileResponse(src, media_type=media_type)
 
     @app.get("/api/videos/{video_id}/peaks")
     def get_peaks(video_id: str):

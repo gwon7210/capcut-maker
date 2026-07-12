@@ -49,6 +49,10 @@ export function audioUrl(videoId) {
   return `/api/videos/${videoId}/audio`
 }
 
+export function videoStreamUrl(videoId) {
+  return `/api/videos/${videoId}/video`
+}
+
 export function startTranscription(videoId) {
   return postJson(`/api/videos/${videoId}/transcribe`, {})
 }

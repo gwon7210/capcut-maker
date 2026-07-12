@@ -265,6 +265,22 @@ header p {
   pointer-events: none;
 }
 
+.video-panel {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  background: #000;
+  border-radius: 10px;
+  margin-bottom: 10px;
+  overflow: hidden;
+}
+
+.video-panel video {
+  max-height: 340px;
+  max-width: 100%;
+  display: block;
+}
+
 .caption-overlay {
   position: absolute;
   left: 50%;

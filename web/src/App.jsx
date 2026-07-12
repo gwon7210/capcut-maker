@@ -11,6 +11,7 @@ import {
   startTranscription,
   transcriptStatus,
   uploadVideo,
+  videoStreamUrl,
 } from './api'
 import { buildCaptions } from './captions'
 import ExportBar from './components/ExportBar'
@@ -466,6 +467,7 @@ export default function App() {
           />
           <WaveformEditor
             audioUrl={audioUrl(video.video_id)}
+            videoUrl={videoStreamUrl(video.video_id)}
             peaks={peaks}
             duration={video.duration}
             regions={editorRegions}
