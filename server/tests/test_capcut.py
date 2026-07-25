@@ -100,8 +100,11 @@ def env(tmp_path):
     tpl = make_template(tmp_path)
     drafts_root = tmp_path / "drafts"
     drafts_root.mkdir()
+    src = tmp_path / "uploads" / "abc" / "input.mp4"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"\x00\x01fake video bytes")
     video = VideoInfo(
-        path="/uploads/abc/input.mp4",
+        path=str(src),
         duration=100.0,
         width=1280,
         height=720,
@@ -156,15 +159,33 @@ class TestGenerateDraft:
         }
         assert info["duration"] == 80_500_000
 
-    def test_video_material_points_to_new_file(self, env):
+    def test_video_material_points_to_copy_inside_draft(self, env):
         tpl, root, video = env
         out = generate_draft(tpl, root, "p", video, KEEPS)
         v = load_info(out)["materials"]["videos"][0]
-        assert v["path"] == "/uploads/abc/input.mp4"
+        # Media is copied into the draft so sandboxed CapCut can read it
+        # without a security-scoped bookmark.
+        media = out / "Resources" / "input.mp4"
+        assert v["path"] == str(media)
+        assert media.exists()
+        assert media.read_bytes() == b"\x00\x01fake video bytes"
         assert v["material_name"] == "input.mp4"
         assert v["duration"] == 100_000_000
         assert v["width"] == 1280
         assert v["height"] == 720
+
+    def test_media_copied_into_draft_folder(self, env):
+        tpl, root, video = env
+        out = generate_draft(tpl, root, "p", video, KEEPS)
+        copied = out / "Resources" / "input.mp4"
+        assert copied.exists()
+        # original upload is left untouched
+        assert Path(video.path).exists()
+        # every segment resolves to a material whose file lives in the draft
+        info = load_info(out)
+        for v in info["materials"]["videos"]:
+            assert v["path"].startswith(str(out))
+            assert Path(v["path"]).exists()
 
     def test_canvas_and_fps_match_video(self, env):
         tpl, root, video = env
@@ -209,3 +230,48 @@ class TestGenerateDraft:
         assert meta["draft_root_path"] == str(out.parent)
         assert meta["tm_duration"] == info["duration"]
         assert meta["tm_draft_create"] > 1783127845588186
+
+    def test_polluted_template_yields_single_clean_material(self, tmp_path):
+        """A template carrying stale extra video materials (as happens once
+        CapCut has opened a prior export, or the tool clones its own output)
+        must not leak those into the new draft. The output must contain
+        exactly one video material, pointing at the real upload, and every
+        segment must reference it."""
+        tpl = make_template(tmp_path)
+        info = json.loads((tpl / "draft_info.json").read_text())
+        # Simulate the real-world polluted template: many video materials,
+        # the extras with duration 0 and stale paths, all sharing one id.
+        stale = {
+            "id": TPL_VIDEO_ID,
+            "path": "/gone/old-upload.mov",
+            "material_name": "old-upload.mov",
+            "duration": 0,
+            "width": 1920,
+            "height": 1080,
+            "type": "video",
+        }
+        info["materials"]["videos"] += [dict(stale) for _ in range(43)]
+        (tpl / "draft_info.json").write_text(json.dumps(info))
+
+        root = tmp_path / "drafts"
+        root.mkdir()
+        src = tmp_path / "uploads" / "abc" / "input.mp4"
+        src.parent.mkdir(parents=True)
+        src.write_bytes(b"\x00\x01fake video bytes")
+        video = VideoInfo(
+            path=str(src),
+            duration=100.0,
+            width=1280,
+            height=720,
+            fps=24.0,
+        )
+        out = generate_draft(tpl, root, "p", video, KEEPS)
+        result = load_info(out)
+        vids = result["materials"]["videos"]
+
+        assert len(vids) == 1
+        assert vids[0]["path"] == str(out / "Resources" / "input.mp4")
+        assert vids[0]["duration"] == 100_000_000
+        assert all(v["duration"] > 0 for v in vids)
+        seg_matids = {s["material_id"] for s in result["tracks"][0]["segments"]}
+        assert seg_matids == {vids[0]["id"]}

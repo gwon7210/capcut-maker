@@ -12,7 +12,7 @@ import json
 import shutil
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 Span = tuple[float, float]
@@ -74,12 +74,20 @@ def _build_draft_info(
     }
 
     materials = d["materials"]
-    vid = materials["videos"][0]
+    # Rebuild the video materials list to exactly one clean material. The
+    # template may carry stale extra video materials (CapCut splits a shared
+    # material per-segment when it opens a draft, and find_template can pick
+    # such a draft — or a prior export — as the template), which would leak in
+    # with duration 0 and dead paths and make CapCut report missing/unsupported
+    # media. Give it a fresh id so cloned drafts never collide on material_id.
+    vid = copy.deepcopy(materials["videos"][0])
+    vid["id"] = _new_id()
     vid["path"] = video.path
     vid["material_name"] = Path(video.path).name
     vid["duration"] = _to_us(video.duration)
     vid["width"] = video.width
     vid["height"] = video.height
+    materials["videos"] = [vid]
 
     extra_templates = {kind: materials[kind][0] for kind in EXTRA_KINDS}
     for kind in EXTRA_KINDS:
@@ -142,10 +150,23 @@ def generate_draft(
     )
 
     dest = _unique_dir(drafts_root, project_name)
+    dest.mkdir(parents=True)
+
+    # CapCut is sandboxed: it only opens media it holds a security-scoped
+    # bookmark for (granted when you import through its UI). A draft pointing at
+    # an arbitrary path — like our upload under ~/Desktop — has no bookmark, so
+    # CapCut reports the media as missing / "unsupported". Copying the file into
+    # the draft's own folder avoids this entirely: CapCut always has access to
+    # its Projects directory, no bookmark required. This also makes the draft
+    # self-contained, so clearing uploads no longer breaks it.
+    resources = dest / "Resources"
+    resources.mkdir(exist_ok=True)
+    media_dest = resources / Path(video.path).name
+    shutil.copy2(video.path, media_dest)
+    video = replace(video, path=str(media_dest))
+
     info = _build_draft_info(info_template, dest.name, video, keeps)
     meta = _build_meta(meta_template, info, dest)
-
-    dest.mkdir(parents=True)
     (dest / "draft_info.json").write_text(
         json.dumps(info, ensure_ascii=False)
     )
